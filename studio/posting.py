@@ -21,6 +21,16 @@ def _mine() -> list:
     u = ctx.uid()
     return [p for p in _posts if p.get("user") == u]
 OPEN = ("scheduled", "posting")
+YOUTUBE_UPLOAD_LIMIT = (
+    "YouTube says this channel has reached its current upload limit. SCut stopped the other queued uploads "
+    "for this account to prevent repeated failures. Check the channel in YouTube Studio, then retry these posts "
+    "when YouTube allows uploads again."
+)
+
+
+def _is_youtube_upload_limit(error) -> bool:
+    error = str(error or "").lower()
+    return "uploadlimitexceeded" in error or "exceeded the number of videos they may upload" in error
 
 
 def _save():
@@ -110,6 +120,7 @@ def _post(p):
     job = jobs.get(p["job"])
     clip = next((c for c in job["clips"] if c["id"] == p["clip"]), None) if job else None
     acc = accounts.get(p["account"])
+    stopped = []
     try:
         if not clip or clip.get("status") != "done":
             raise RuntimeError("The clip no longer exists or is not finished.")
@@ -130,15 +141,28 @@ def _post(p):
         creators.log(p["creator"], f"Posted to {acc['name']}: {title}")
     except Exception as e:  # noqa: BLE001
         p["tries"] += 1
-        p["error"] = str(e)[-300:]
-        if p["tries"] < 3 and clip and acc:
-            p.update(status="scheduled", due_at=time.time() + 600)  # try again in 10 minutes
+        if acc and acc.get("platform") == "youtube" and _is_youtube_upload_limit(e):
+            p.update(status="failed", error=YOUTUBE_UPLOAD_LIMIT)
+            with _lock:
+                stopped = [q for q in _posts if q.get("user") == p.get("user")
+                           and q.get("account") == p.get("account") and q.get("status") == "scheduled"]
+                for q in stopped:
+                    q.update(status="failed", error=YOUTUBE_UPLOAD_LIMIT)
+                _save()
+            creators.log(p["creator"], f"YouTube upload limit reached on {p['account_name']}; stopped queued uploads.")
+            alerts.notify(f"YouTube upload limit reached on {p['account_name']}. SCut stopped the queued uploads.", kind="post")
         else:
-            p["status"] = "failed"
-            creators.log(p["creator"], f"Post failed on {p['account_name']}: {p['error']}")
-            alerts.notify(f"post failed on {p['account_name']} ({p['title']}): {p['error'][:200]}", kind="post")
+            p["error"] = str(e)[-300:]
+            if p["tries"] < 3 and clip and acc:
+                p.update(status="scheduled", due_at=time.time() + 600)  # try again in 10 minutes
+            else:
+                p["status"] = "failed"
+                creators.log(p["creator"], f"Post failed on {p['account_name']}: {p['error']}")
+                alerts.notify(f"post failed on {p['account_name']} ({p['title']}): {p['error'][:200]}", kind="post")
     _save()
     _mirror(p)
+    for q in stopped:
+        _mirror(q)
 
 
 def _run():
@@ -263,6 +287,15 @@ def digest_text() -> str:
 
 def start():
     with _lock:
+        limited = {(p.get("user"), p.get("account")) for p in _posts
+                   if p.get("platform") == "youtube" and p.get("status") == "scheduled"
+                   and _is_youtube_upload_limit(p.get("error"))}
+        for p in _posts:
+            if p.get("platform") == "youtube" and _is_youtube_upload_limit(p.get("error")):
+                p["error"] = YOUTUBE_UPLOAD_LIMIT
+            if p.get("platform") == "youtube" and (p.get("user"), p.get("account")) in limited:
+                if p.get("status") == "scheduled":
+                    p.update(status="failed", error=YOUTUBE_UPLOAD_LIMIT)
         for p in _posts:
             if p["status"] == "posting":  # interrupted mid-upload last time
                 p.update(status="failed", error="The studio closed during this upload. Check the account, then retry.")
