@@ -235,13 +235,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return head + "\n".join(ev) + "\n"
 
 
-def _full_panel(source, background, foreground, output, half):
+def _full_panel(source, background, foreground, output, half, vertical="center"):
     """Fit a complete source frame inside one stacked panel over a blurred fill."""
+    y = f"({half}-h)" if vertical == "bottom" else "0" if vertical == "top" else f"({half}-h)/2"
     return (f"[{source}]split=2[{background}src][{foreground}src];"
             f"[{background}src]scale=270:240:force_original_aspect_ratio=increase,crop=270:240,boxblur=6:2,"
             f"scale={W}:{half},eq=brightness=-0.14:saturation=1.15[{background}];"
             f"[{foreground}src]scale={W}:{half}:force_original_aspect_ratio=decrease,setsar=1[{foreground}];"
-            f"[{background}][{foreground}]overlay=({W}-w)/2:({half}-h)/2,setsar=1[{output}];")
+            f"[{background}][{foreground}]overlay=({W}-w)/2:{y},setsar=1[{output}];")
 
 
 def _filter(layout, fg_h, duration=0, src_w=0, src_h=0, facecam=None):
@@ -252,8 +253,8 @@ def _filter(layout, fg_h, duration=0, src_w=0, src_h=0, facecam=None):
         hold = max(1, float(duration))
         return (f"[0:v]fps={config.OUT_FPS},setsar=1[topin];"
                 f"[1:v]fps={config.OUT_FPS},tpad=stop_mode=clone:stop_duration={hold:.3f},setsar=1[gamein];"
-                f"{_full_panel('topin', 'topbg', 'topfg', 'top', half)}"
-                f"{_full_panel('gamein', 'gamebg', 'gamefg', 'game', half)}"
+                f"{_full_panel('topin', 'topbg', 'topfg', 'top', half, 'bottom')}"
+                f"{_full_panel('gamein', 'gamebg', 'gamefg', 'game', half, 'top')}"
                 f"[top][game]vstack=inputs=2,setsar=1[v0];")
     if layout == "facecam":
         # Both panels come from the same decoded frames, so their timestamps always match.
@@ -271,7 +272,7 @@ def _filter(layout, fg_h, duration=0, src_w=0, src_h=0, facecam=None):
         return (f"[0:v]fps={config.OUT_FPS},split=2[cam0][game0];"
                 f"[cam0]{tracking}crop@cam={crop_w}:{crop_h}:{crop_x}:{crop_y},"
                 f"scale={W}:{H//2}:force_original_aspect_ratio=increase,crop={W}:{H//2},setsar=1[cam];"
-                f"{_full_panel('game0', 'gamebg', 'gamefg', 'game', H//2)}"
+                f"{_full_panel('game0', 'gamebg', 'gamefg', 'game', H//2, 'top')}"
                 f"[cam][game]vstack=inputs=2,setsar=1[v0];")
     return (f"[0:v]fps={config.OUT_FPS},split=2[a][b];"
             f"[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=6:2,"
